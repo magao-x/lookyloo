@@ -2,9 +2,9 @@
 
 
 def add_flat_argument(parser):
-    """Select legacy device directories for all input roots."""
+    """Select the legacy archive layout for all input roots."""
     parser.add_argument(
         "--flat",
         action="store_true",
-        help="Read images, telemetry and logs directly from device directories without date subdirectories.",
+        help="Read images from rawimages/<camera>/ and all devices' files directly from telem/ and logs/.",
     )

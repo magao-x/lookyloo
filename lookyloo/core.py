@@ -223,11 +223,20 @@ def append_files_to_history(history_path, archive_paths, dry_run):
 def find_device_names_in_folder(
     base_path: pathlib.Path, extension: str
 ) -> typing.Set[str]:
+    """Identify devices by the final underscore before the timestamp."""
     device_names = set()
     for fn in base_path.glob(f"*.{extension}"):
-        name = fn.name.rsplit("_", 1)[0]
-        device_names.add(name)
+        name, _, timestamp = fn.stem.rpartition("_")
+        if name and timestamp.isdigit():
+            device_names.add(name)
     return device_names
+
+
+def _device_files(folder: pathlib.Path, device: str, extension: str):
+    """Match one device, excluding devices with a shared prefix such as observers_test."""
+    for path in folder.glob(f"{device}_*.{extension}"):
+        if path.stem.rpartition("_")[0] == device:
+            yield path
 
 
 def format_day_folder(dt):
@@ -283,7 +292,7 @@ def get_matching_paths(
         else filter_day_folders(base_path, newer_than_dt, older_than_dt)
     )
     all_matching_files = sorted(
-        path for folder in folders for path in folder.glob(f"{device}_*.{extension}")
+        path for folder in folders for path in _device_files(folder, device, extension)
     )
     n_files = len(all_matching_files)
     filtered_files = []
@@ -334,7 +343,12 @@ def events_by_walking_observers_telem(
         if reached_before_start:
             # we have found a telem archive that ends before our interval starts
             break
-        all_telems = sorted(folder.glob("*.bintel"), reverse=True)
+        files = (
+            _device_files(folder, OBSERVERS_DEVICE, "bintel")
+            if flat
+            else folder.glob("*.bintel")
+        )
+        all_telems = sorted(files, reverse=True)
         for bintel in all_telems:
             log.debug(f"Parsing {bintel} for events")
             these_events = list(parse_logdump_for_observers(bintel))
@@ -367,18 +381,29 @@ def get_observation_telems(
     events = []
     found_one = False
     for data_root in data_roots:
-        obs_dev_path = data_root / "telem" / OBSERVERS_DEVICE
+        obs_dev_path = data_root / "telem"
+        if not flat:
+            obs_dev_path /= OBSERVERS_DEVICE
         log.debug(f"Checking {obs_dev_path} for {OBSERVERS_DEVICE} telems")
-        if not obs_dev_path.exists():
+        if not obs_dev_path.is_dir() or (
+            flat and not any(_device_files(obs_dev_path, OBSERVERS_DEVICE, "bintel"))
+        ):
             log.debug(f"No {OBSERVERS_DEVICE} telem in {obs_dev_path}")
             continue
         found_one = True
         log.debug(f"{obs_dev_path} exists!")
-        events.extend(events_by_walking_observers_telem(obs_dev_path, start_dt, flat=flat))
+        events.extend(
+            events_by_walking_observers_telem(obs_dev_path, start_dt, flat=flat)
+        )
         log.debug(f"{len(events)=}")
     if not found_one:
+        pattern = (
+            f"{OBSERVERS_DEVICE}_*.bintel"
+            if flat
+            else f"{OBSERVERS_DEVICE}/YYYY_MM_DD/*.bintel"
+        )
         raise RuntimeError(
-            f"No {OBSERVERS_DEVICE} device telemetry in any of {data_roots}"
+            f"No observer telemetry found at telem/{pattern} in any of {data_roots}"
         )
 
     # A device may be mirrored or split across data roots.
@@ -986,63 +1011,35 @@ def create_bundle_from_span(
 
     bundle_contents = []
     for data_root in data_roots:
-        # collect logs
-        logs_root = data_root / "logs"
-        device_names = [x.name for x in logs_root.glob("*")]
-        for devname in device_names:
-            log_files = get_matching_paths(
-                logs_root / devname,
-                device=devname,
-                extension="binlog",
-                newer_than_dt=span.begin,
-                older_than_dt=span.end,
-                grab_one_before_start=True,
-                flat=flat,
-            )
-            if not len(log_files):
-                continue
-            elif not check_log_in_span(span, log_files[0]):
-                # drop first file if it was grabbed by optimistic matching for pre-interval-start frames
-                log_files = log_files[1:]
-            log.debug(f"{len(log_files)=} for {data_root}")
-            bundle_contents.extend(
-                stage_for_bundling(
-                    data_root,
-                    log_files,
-                    bundle_root,
-                    dry_run,
-                    threadpool,
+        for subfolder, extension, overlaps in (
+            ("logs", "binlog", check_log_in_span),
+            ("telem", "bintel", check_telem_in_span),
+        ):
+            root = data_root / subfolder
+            if flat:
+                devices = find_device_names_in_folder(root, extension)
+            else:
+                devices = [path.name for path in root.glob("*") if path.is_dir()]
+            for device in devices:
+                files = get_matching_paths(
+                    root if flat else root / device,
+                    device=device,
+                    extension=extension,
+                    newer_than_dt=span.begin,
+                    older_than_dt=span.end,
+                    grab_one_before_start=True,
+                    flat=flat,
                 )
-            )
-        # collect telems
-        telem_root = data_root / "telem"
-        device_names = [x.name for x in telem_root.glob("*")]
-        for devname in device_names:
-            telem_files = get_matching_paths(
-                telem_root / devname,
-                device=devname,
-                extension="bintel",
-                newer_than_dt=span.begin,
-                older_than_dt=span.end,
-                grab_one_before_start=True,
-                flat=flat,
-            )
-            log.debug(f"{len(telem_files)=} for {devname} in {data_root}")
-            if not len(telem_files):
-                continue
-            elif not check_telem_in_span(span, telem_files[0]):
-                # drop first file if it was grabbed by optimistic matching for pre-interval-start frames
-                telem_files = telem_files[1:]
-            log.debug(f"{len(telem_files)=} for {data_root}")
-            bundle_contents.extend(
-                stage_for_bundling(
-                    data_root,
-                    telem_files,
-                    bundle_root,
-                    dry_run,
-                    threadpool,
+                if not files:
+                    continue
+                # The file opened before the interval may have ended before it too.
+                if not overlaps(span, files[0]):
+                    files = files[1:]
+                log.debug(f"{len(files)} {extension} files for {device} in {data_root}")
+                bundle_contents.extend(
+                    stage_for_bundling(data_root, files, bundle_root, dry_run, threadpool)
                 )
-            )
+
         # for every camera:
         if cameras is not None:
             images_dirs = list(

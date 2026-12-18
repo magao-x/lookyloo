@@ -27,12 +27,17 @@ def test_layout(tmp_path, monkeypatch, capsys, flat, command):
     }
     selected = {}
     for device, name in inputs.items():
-        for folder in ("", "2024_11_19"):
-            path = root / device / folder / name
+        device_dir = root / device
+        flat_dir = device_dir if name.endswith(".xrif") else device_dir.parent
+        dated_dir = device_dir / "2024_11_19"
+        for folder in (flat_dir, dated_dir):
+            path = folder / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-            if flat == (folder == ""):
-                selected[device] = path
+        selected[device] = (flat_dir if flat else dated_dir) / name
+
+    # No metadata in an undated per-device subdirectory belongs to either layout.
+    (root / "telem/observers/observers_20241119025600000000000.bintel").touch()
 
     begin = datetime.datetime(2024, 11, 19, 3, tzinfo=datetime.timezone.utc)
     end = begin + datetime.timedelta(seconds=5)
@@ -125,13 +130,27 @@ def test_flat_time_filter(tmp_path):
 
 
 def test_flat_observer_roots(tmp_path, monkeypatch):
-    """An empty device directory must not hide another root's observer events."""
+    """Merge repeated observer records and ignore similarly named devices."""
     roots = [tmp_path / name for name in ("aoc", "mirror", "icc")]
     for root in roots:
-        (root / "telem/observers").mkdir(parents=True)
+        (root / "telem").mkdir(parents=True)
     for root in roots[:2]:
-        (root / "telem/observers/observers_20241119025500000000000.bintel").touch()
+        (root / "telem/observers_20241119025500000000000.bintel").touch()
+    (roots[-1] / "telem/observers_other_20241119025500000000000.bintel").touch()
     begin = datetime.datetime(2024, 11, 19, 3, tzinfo=datetime.timezone.utc)
     event = core.ObserverTelem(begin, "test@example.org", "Test", True, "Target")
-    monkeypatch.setattr(core, "parse_logdump_for_observers", lambda path: [event])
+    read_events = Mock(return_value=[event])
+    monkeypatch.setattr(core, "parse_logdump_for_observers", read_events)
     assert core.get_observation_telems(roots, begin, begin, False, flat=True) == [event]
+    assert read_events.call_count == 2
+
+
+def test_flat_requires_observer_files(tmp_path):
+    """Other telemetry files cannot stand in for observer records."""
+    telem = tmp_path / "telem"
+    (telem / "observers").mkdir(parents=True)
+    (telem / "observers_other_20241119025500000000000.bintel").touch()
+    (telem / "observers/observers_20241119025500000000000.bintel").touch()
+    begin = datetime.datetime(2024, 11, 19, 3, tzinfo=datetime.timezone.utc)
+    with pytest.raises(RuntimeError, match=r"telem/observers_\*\.bintel"):
+        core.get_observation_telems([tmp_path], begin, begin, False, flat=True)
