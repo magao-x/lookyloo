@@ -7,6 +7,7 @@ import datetime
 from datetime import timezone
 import pathlib
 import argparse
+from . import add_flat_argument
 from ..constants import HISTORY_FILENAME, ALL_CAMERAS, LOOKYLOO_DATA_ROOTS, QUICKLOOK_PATH, DEFAULT_CUBE, DEFAULT_SEPARATE, CHECK_INTERVAL_SEC, LOG_PATH
 from ..utils import parse_iso_datetime, format_timestamp_for_filename, utcnow, get_search_start_end_timestamps
 from ..core import (
@@ -29,6 +30,7 @@ def main():
     this_year = now.year
     this_semester = str(this_year) + ("B" if now.month > 6 else "A")
     parser = argparse.ArgumentParser(description="Quicklookyloo")
+    add_flat_argument(parser)
     parser.add_argument('-v', '--verbose', help="Turn on debug output", action='store_true')
     parser.add_argument('-t', '--title', help="Title of observation to collect", action='store')
     parser.add_argument('-e', '--observer-email', help="Skip observations that are not by this observer (matches substrings, case-independent)", action='store')
@@ -58,7 +60,11 @@ def main():
     else:
         data_roots = [pathlib.Path(x) for x in LOOKYLOO_DATA_ROOTS.split(':')]
     start_dt, end_dt = get_search_start_end_timestamps(args.semester, args.utc_start, args.utc_end)
-    new_observation_spans, _ = get_new_observation_spans(data_roots, set(), start_dt, end_dt, ignore_data_integrity=args.ignore_data_integrity)
+    new_observation_spans, _ = get_new_observation_spans(
+        data_roots, set(), start_dt, end_dt,
+        ignore_data_integrity=args.ignore_data_integrity,
+        flat=args.flat,
+    )
     new_observation_spans = [(x.begin, x) for x in new_observation_spans]
     new_observation_spans.sort()
     new_observation_spans = [x[1] for x in new_observation_spans]

@@ -7,6 +7,7 @@ import datetime
 from datetime import timezone
 import pathlib
 import argparse
+from . import add_flat_argument
 from ..constants import HISTORY_FILENAME, ALL_CAMERAS, LOOKYLOO_DATA_ROOTS, QUICKLOOK_PATH, DEFAULT_CUBE, DEFAULT_SEPARATE, CHECK_INTERVAL_SEC, LOG_PATH
 from ..utils import parse_iso_datetime, format_timestamp_for_filename, utcnow, get_search_start_end_timestamps
 from ..core import (
@@ -29,6 +30,7 @@ def main():
     this_year = now.year
     this_semester = str(this_year) + ("B" if now.month > 6 else "A")
     parser = argparse.ArgumentParser(description="Bundle observations for upload")
+    add_flat_argument(parser)
     parser.add_argument('-r', '--dry-run', help="Commands to run are printed in debug output (implies --verbose)", action='store_true')
     parser.add_argument('-v', '--verbose', help="Turn on debug output", action='store_true')
     parser.add_argument('-t', '--title', help="Title of observation to collect", action='store')
@@ -78,7 +80,11 @@ def main():
         data_roots = [pathlib.Path(x) for x in LOOKYLOO_DATA_ROOTS.split(':')]
     output_dir = pathlib.Path(args.output_dir)
     start_dt, end_dt = get_search_start_end_timestamps(args.semester, args.utc_start, args.utc_end)
-    new_observation_spans, _ = get_new_observation_spans(data_roots, set(), start_dt, end_dt, ignore_data_integrity=args.ignore_data_integrity)
+    new_observation_spans, _ = get_new_observation_spans(
+        data_roots, set(), start_dt, end_dt,
+        ignore_data_integrity=args.ignore_data_integrity,
+        flat=args.flat,
+    )
 
     with futures.ThreadPoolExecutor(max_workers=args.parallel_jobs) as threadpool:
         for span in new_observation_spans:
@@ -95,4 +101,5 @@ def main():
                     args.dry_run,
                     cameras,
                     find_partial_archives=args.find_partial_archives,
+                    flat=args.flat,
                 )

@@ -9,6 +9,7 @@ import typing
 from concurrent import futures
 from datetime import timezone
 
+from . import add_flat_argument
 from ..constants import (
     ALL_CAMERAS,
     AUTO_EXPORT_CAMERAS,
@@ -39,6 +40,7 @@ def main():
     this_year = now.year
     this_semester = str(this_year) + ("B" if now.month > 6 else "A")
     parser = argparse.ArgumentParser(description="Quicklookyloo")
+    add_flat_argument(parser)
     parser.add_argument(
         "-r",
         "--dry-run",
@@ -223,6 +225,7 @@ def main():
         start_dt,
         end_dt,
         ignore_data_integrity=args.ignore_data_integrity,
+        flat=args.flat,
     )
     if args.cube_mode_all:
         force_mode = DEFAULT_CUBE
@@ -250,4 +253,5 @@ def main():
                     force_cube_or_separate=force_mode,
                     ignore_data_integrity=args.ignore_data_integrity,
                     find_partial_archives=args.find_partial_archives,
+                    flat=args.flat,
                 )

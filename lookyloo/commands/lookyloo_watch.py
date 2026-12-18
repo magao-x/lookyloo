@@ -9,6 +9,7 @@ import typing
 from datetime import timezone
 from concurrent import futures
 
+from . import add_flat_argument
 from ..constants import HISTORY_FILENAME, AUTO_EXPORT_CAMERAS, LOOKYLOO_DATA_ROOTS, QUICKLOOK_PATH, DEFAULT_CUBE, DEFAULT_SEPARATE, CHECK_INTERVAL_SEC, LOG_PATH
 from ..utils import parse_iso_datetime, utcnow, get_current_semester
 from ..core import (
@@ -32,13 +33,18 @@ def daemon_mode(
     symlink_tree_dir: typing.Optional[pathlib.Path]=None,
     omit_telemetry : bool=False,
     find_partial_archives: bool=False,
+    flat: bool=False,
 ):
     existing_observation_spans = set()
     log.info(f"Started at {datetime.datetime.now().isoformat()}, looking for unprocessed observations since {start_dt}...")
     while True:
         start_time = time.time()
         try:
-            result = get_new_observation_spans(data_roots, existing_observation_spans, start_dt, ignore_data_integrity=ignore_data_integrity)
+            result = get_new_observation_spans(
+                data_roots, existing_observation_spans, start_dt,
+                ignore_data_integrity=ignore_data_integrity,
+                flat=flat,
+            )
             new_observation_spans : typing.List[ObservationSpan] = result[0]
             start_dt : datetime.datetime = result[1]
             spans_with_data = set()
@@ -56,6 +62,7 @@ def daemon_mode(
                     dry_run,
                     ignore_data_integrity=ignore_data_integrity,
                     find_partial_archives=find_partial_archives,
+                    flat=flat,
                 )
                 if span.end is not None:
                     spans_with_data.add(span)
@@ -72,6 +79,7 @@ def daemon_mode(
 
 def main():
     parser = argparse.ArgumentParser(description="Quicklookyloo")
+    add_flat_argument(parser)
     parser.add_argument('-r', '--dry-run', help="Commands to run are printed in debug output (implies --verbose)", action='store_true')
     parser.add_argument('-i', '--ignore-history', help=f"When a history file ({HISTORY_FILENAME}) is found under the output directory, don't skip files listed in it", action='store_true')
     parser.add_argument('-v', '--verbose', help="Turn on debug output", action='store_true')
@@ -142,6 +150,7 @@ def main():
             dry_run=args.dry_run,
             ignore_data_integrity=args.ignore_data_integrity,
             find_partial_archives=args.find_partial_archives,
+            flat=args.flat,
         )
     finally:
         threadpool.shutdown()

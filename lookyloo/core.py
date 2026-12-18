@@ -265,7 +265,9 @@ def get_matching_paths(
     newer_than_dt: datetime.datetime,
     older_than_dt: typing.Optional[datetime.datetime] = None,
     grab_one_before_start=False,
+    flat: bool = False,
 ) -> typing.List[TimestampedFile]:
+    """Select timestamped files under a device, optionally including one earlier file."""
     newer_than_dt_fn = (
         f"{device}_{newer_than_dt.strftime(MODIFIED_TIME_FORMAT)}000.{extension}"
     )
@@ -275,13 +277,14 @@ def get_matching_paths(
         )
     else:
         older_than_dt_fn = None
-    folders_within_bounds = filter_day_folders(base_path, newer_than_dt, older_than_dt)
-    all_matching_files = list(
-        itertools.chain(
-            *[fwb.glob(f"{device}_*.{extension}") for fwb in folders_within_bounds]
-        )
+    folders = (
+        [base_path]
+        if flat
+        else filter_day_folders(base_path, newer_than_dt, older_than_dt)
     )
-    all_matching_files.sort()
+    all_matching_files = sorted(
+        path for folder in folders for path in folder.glob(f"{device}_*.{extension}")
+    )
     n_files = len(all_matching_files)
     filtered_files = []
     log.debug(f"Interval endpoint filenames: {newer_than_dt_fn=} {older_than_dt_fn=}")
@@ -319,16 +322,19 @@ def get_matching_paths(
     return filtered_files
 
 
-def events_by_walking_observers_telem(data_root: pathlib.Path, start_dt):
-    all_days = list(sorted(data_root.glob("*_*_*"), reverse=True))
+def events_by_walking_observers_telem(
+    data_root: pathlib.Path, start_dt, flat: bool = False
+):
+    """Read observer events newest file first, then return them in time order."""
+    folders = [data_root] if flat else sorted(data_root.glob("*_*_*"), reverse=True)
 
     bintel_contents = []
     reached_before_start = False
-    for day in all_days:
+    for folder in folders:
         if reached_before_start:
             # we have found a telem archive that ends before our interval starts
             break
-        all_telems = list(sorted(day.glob("*.bintel"), reverse=True))
+        all_telems = sorted(folder.glob("*.bintel"), reverse=True)
         for bintel in all_telems:
             log.debug(f"Parsing {bintel} for events")
             these_events = list(parse_logdump_for_observers(bintel))
@@ -356,6 +362,7 @@ def get_observation_telems(
     start_dt: datetime.datetime,
     end_dt: datetime.datetime,
     ignore_data_integrity: bool,
+    flat: bool = False,
 ):
     events = []
     found_one = False
@@ -367,15 +374,15 @@ def get_observation_telems(
             continue
         found_one = True
         log.debug(f"{obs_dev_path} exists!")
-        observers_data_root = obs_dev_path
-        events = events_by_walking_observers_telem(observers_data_root, start_dt)
+        events.extend(events_by_walking_observers_telem(obs_dev_path, start_dt, flat=flat))
         log.debug(f"{len(events)=}")
     if not found_one:
         raise RuntimeError(
             f"No {OBSERVERS_DEVICE} device telemetry in any of {data_roots}"
         )
 
-    return events
+    # A device may be mirrored or split across data roots.
+    return sorted(dict.fromkeys(events), key=lambda event: event.ts)
 
 
 def transform_telems_to_spans(
@@ -455,8 +462,11 @@ def get_new_observation_spans(
     start_dt: datetime.datetime,
     end_dt: typing.Optional[datetime.datetime] = None,
     ignore_data_integrity: bool = False,
+    flat: bool = False,
 ) -> tuple[set[ObservationSpan], datetime.datetime]:
-    events = get_observation_telems(data_roots, start_dt, end_dt, ignore_data_integrity)
+    events = get_observation_telems(
+        data_roots, start_dt, end_dt, ignore_data_integrity, flat=flat
+    )
     spans, start_dt = transform_telems_to_spans(events, start_dt, end_dt)
     if len(spans):
         new_observation_spans = set(spans) - existing_observation_spans
@@ -557,6 +567,7 @@ def do_quicklook_for_camera(
     ignore_history=False,
     ignore_data_integrity: bool = False,
     find_partial_archives: bool = False,
+    flat: bool = False,
 ):
     if all_visited_files is None:
         all_visited_files = set()
@@ -591,6 +602,7 @@ def do_quicklook_for_camera(
                 newer_than_dt=span.begin,
                 older_than_dt=span.end,
                 grab_one_before_start=find_partial_archives,
+                flat=flat,
             )
         )
     if len(matching_files) == 0:
@@ -621,6 +633,7 @@ def do_quicklook_for_camera(
             xrif2fits_cmd,
             executor,
             ignore_data_integrity,
+            flat=flat,
         )
         if not dry_run:
             log.debug("Pruning outputs that don't lie in this span")
@@ -673,7 +686,7 @@ def launch_xrif2fits(args: list[str], telem_args: list[str], dry_run=False):
     else:
         success = True
         log.debug(f"dry run: {command_line}")
-    if len(telem_args) != 0 and not success:
+    if telem_args and "-N" not in telem_args and not success:
         no_telem_success, no_telem_command_line = launch_xrif2fits(
             args, ["-N"], dry_run=dry_run
         )
@@ -698,7 +711,9 @@ def convert_xrif(
     xrif2fits_cmd: str,
     executor: futures.ThreadPoolExecutor,
     ignore_data_integrity: bool,
+    flat: bool = False,
 ):
+    """Convert each archive using the same input layout, including on retries."""
     for data_file in paths:
         delta = (
             datetime.datetime.utcnow().replace(tzinfo=timezone.utc)
@@ -721,6 +736,8 @@ def convert_xrif(
             "-D",
             str(destination_path),
         ]
+        if flat:
+            args.append("--flat")
         if cube_mode:
             args.append("--cubeMode")
         if not omit_telemetry:
@@ -799,6 +816,7 @@ def process_span(
     force_cube_or_separate: typing.Optional[object] = None,
     ignore_data_integrity: bool = False,
     find_partial_archives: bool = False,
+    flat: bool = False,
 ):
     log.info(f"Observation interval to process: {span}")
     for device in cameras:
@@ -821,6 +839,7 @@ def process_span(
             ignore_history=ignore_history,
             ignore_data_integrity=ignore_data_integrity,
             find_partial_archives=find_partial_archives,
+            flat=flat,
         )
         all_visited_files = all_visited_files.union(visited_files)
         if len(visited_files) and (
@@ -854,8 +873,8 @@ def stage_for_bundling(
     for fn in data_files:
         relpath = fn.path.relative_to(data_root)
         dest = bundle_root / relpath
-        if dest.parent not in container_dirs and not dest.parent.is_dir():
-            dest.parent.mkdir(exist_ok=True)
+        if not dry_run and dest.parent not in container_dirs:
+            dest.parent.mkdir(parents=True, exist_ok=True)
         container_dirs.add(dest.parent)
         log.debug(f"Launching copy task {fn.path=}, {dest=}, {dry_run=}")
         copy_tasks.append(threadpool.submit(_copy_task, fn.path, dest, dry_run))
@@ -878,7 +897,7 @@ def _check_in_span(
         if not len(out):
             log.debug(f"No output from {' '.join(args)}")
             return False
-        _, start_isostamp, end_isostamp, _, _ = out.split(" ")
+        _, start_isostamp, end_isostamp, _, _ = out.rsplit(" ", 4)
     except Exception as e:
         log.exception(
             f"Checking binary archive endpoints ({' '.join(args)}) failed with:\n{out} "
@@ -893,18 +912,17 @@ def _check_in_span(
     if not partial_overlap_ok:
         return (start_ts >= span.begin) and (end_ts <= span.end)
     else:
-        return (end_ts >= span.begin) or (start_ts <= span.end)
+        return end_ts >= span.begin and (span.end is None or start_ts <= span.end)
 
 
 def check_xrif_in_span(
     span: ObservationSpan,
     xrif_file: TimestampedFile,
 ):
-    '''Use fixr to read the timing info and determine whether the xrif overlaps
-    the ObservationSpan
-    '''
-    with xrif_file.path.open('rb') as fh:
-        timings : np.ndarray = fixr.read_streamwriter_timings(fh)
+    """Check the first and last XRIF frame times against the observation."""
+    with xrif_file.path.open("rb") as fh:
+        # Normalize both frame rows and XRIF blocks with singleton image axes.
+        timings: np.ndarray = fixr.read_streamwriter_timings(fh).reshape(-1, 5)
         # layout of each row: [frame number, acqsec, acqnsec, wrtsec, wrtnsec]
         first_frame = datetime.datetime.fromtimestamp(timings[0, 1] + timings[0, 2] / 1e9, tz=timezone.utc)
         last_frame = datetime.datetime.fromtimestamp(timings[-1, 1] + timings[-1, 2] / 1e9, tz=timezone.utc)
@@ -923,10 +941,8 @@ def check_log_in_span(span: ObservationSpan, log_file: TimestampedFile):
     args = [
         "/usr/local/bin/logdump",
         "--time",
-        "-d",
-        str(log_file.path.parent),
-        "-f",
-        log_file.path.name,
+        "-F",
+        str(log_file.path),
     ]
     return _check_in_span(args, span)
 
@@ -937,10 +953,8 @@ def check_telem_in_span(span: ObservationSpan, log_file: TimestampedFile):
         "/usr/local/bin/logdump",
         "--ext=.bintel",
         "--time",
-        "-d",
-        str(log_file.path.parent),
-        "-f",
-        log_file.path.name,
+        "-F",
+        str(log_file.path),
     ]
     return _check_in_span(args, span)
 
@@ -953,7 +967,9 @@ def create_bundle_from_span(
     dry_run: bool,
     cameras: typing.Optional[typing.List[str]] = None,
     find_partial_archives: bool = False,
+    flat: bool = False,
 ):
+    """Collect matching inputs while preserving the source directory layout."""
     log.info(f"Observation interval to bundle: {span}")
     bundle_root = (
         output_dir
@@ -975,12 +991,13 @@ def create_bundle_from_span(
         device_names = [x.name for x in logs_root.glob("*")]
         for devname in device_names:
             log_files = get_matching_paths(
-                logs_root,
+                logs_root / devname,
                 device=devname,
                 extension="binlog",
                 newer_than_dt=span.begin,
                 older_than_dt=span.end,
                 grab_one_before_start=True,
+                flat=flat,
             )
             if not len(log_files):
                 continue
@@ -1002,12 +1019,13 @@ def create_bundle_from_span(
         device_names = [x.name for x in telem_root.glob("*")]
         for devname in device_names:
             telem_files = get_matching_paths(
-                telem_root,
+                telem_root / devname,
                 device=devname,
                 extension="bintel",
                 newer_than_dt=span.begin,
                 older_than_dt=span.end,
                 grab_one_before_start=True,
+                flat=flat,
             )
             log.debug(f"{len(telem_files)=} for {devname} in {data_root}")
             if not len(telem_files):
@@ -1048,10 +1066,11 @@ def create_bundle_from_span(
                 newer_than_dt=span.begin,
                 older_than_dt=span.end,
                 grab_one_before_start=find_partial_archives,
+                flat=flat,
             )
             if not len(cam_files):
                 continue
-            elif not check_xrif_in_span(span, data_roots, cam_files[0]):
+            elif not check_xrif_in_span(span, cam_files[0]):
                 # drop first file if it was grabbed by optimistic matching for pre-interval-start frames
                 cam_files = cam_files[1:]
             # only make dir if there's a nonzero number of camera archives
